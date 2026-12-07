@@ -193,6 +193,14 @@ type ChatCompletionAssistantMessageParamWithReasoning = ChatCompletionAssistantM
 		reasoning_opaque?: string;
 	};
 
+/**
+ * Gemini signs tool calls through Google's OpenAI-compatible API and rejects a replayed call without its signature.
+ * See https://ai.google.dev/gemini-api/docs/thought-signatures.
+ */
+type ChatCompletionMessageToolCallWithExtraContent = ChatCompletionMessageToolCall & {
+	extra_content?: { google: { thought_signature: string } };
+};
+
 type ChatCompletionTextPartWithCacheControl = ChatCompletionContentPartText & {
 	cache_control?: OpenAICompatCacheControl;
 };
@@ -319,6 +327,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				type?: string;
 				function?: { name?: string; arguments?: string };
 				custom?: { name?: string; input?: string };
+				extra_content?: { google?: { thought_signature?: unknown } };
 			};
 
 			let textBlock: TextContent | null = null;
@@ -578,6 +587,11 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 							const name = toolCall.function?.name ?? toolCall.custom?.name;
 							if (!block.name && name) {
 								block.name = name;
+							}
+							// Gemini's signature for this call. Wire input, so check its type.
+							const thoughtSignature = toolCall.extra_content?.google?.thought_signature;
+							if (typeof thoughtSignature === "string" && thoughtSignature.length > 0) {
+								block.thoughtSignature = thoughtSignature;
 							}
 
 							let delta = "";
@@ -1282,7 +1296,7 @@ export function convertMessages(
 			}
 
 			if (toolCalls.length > 0) {
-				assistantMsg.tool_calls = toolCalls.map((tc): ChatCompletionMessageToolCall => {
+				assistantMsg.tool_calls = toolCalls.map((tc): ChatCompletionMessageToolCallWithExtraContent => {
 					const customInputProperty = options?.grammarToolInputProperties?.get(tc.name);
 					if (customInputProperty !== undefined) {
 						return {
@@ -1294,6 +1308,9 @@ export function convertMessages(
 							},
 						};
 					}
+					// transformMessages drops the signature of another model's tool call. A value starting with `{` is
+					// the legacy `reasoning_details` entry, replayed by resolveReasoningReplay; Google's is base64.
+					const thoughtSignature = tc.thoughtSignature?.startsWith("{") ? undefined : tc.thoughtSignature;
 					return {
 						id: tc.id,
 						type: "function",
@@ -1301,6 +1318,7 @@ export function convertMessages(
 							name: tc.name,
 							arguments: JSON.stringify(tc.arguments),
 						},
+						...(thoughtSignature && { extra_content: { google: { thought_signature: thoughtSignature } } }),
 					};
 				});
 			}
